@@ -63,6 +63,7 @@ export const VALID_LETTERS = [
   'H',
   'I',
   'J',
+  'K',
   'L',
   'M',
   'N',
@@ -74,13 +75,18 @@ export const VALID_LETTERS = [
   'T',
   'U',
   'V',
+  'W',
+  'X',
+  'Y',
   'Z',
 ];
+
+export const ROUND_OPTIONS = [3, 5, 10, 26] as const;
 
 export const DEFAULT_CATEGORY_IDS = CLASSIC_CATEGORIES.slice(0, 6).map((c) => c.id);
 
 export interface RoomSettings {
-  totalRounds: 3 | 5 | 7;
+  totalRounds: number;
   roundDurationSec: 60 | 90 | 120;
   categoryIds: string[];
   visibility: RoomVisibility;

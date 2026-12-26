@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Copy, Crown, Globe, Link2, Lock, Play, Users } from 'lucide-react';
 import {
   CLASSIC_CATEGORIES,
+  ROUND_OPTIONS,
   type RoomSettings,
   type RoomState,
 } from '../../shared/gameTypes';
@@ -177,14 +178,17 @@ export function LobbyView({
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
               {/* Rounds */}
               <div>
-                <p className="text-xs font-medium text-graphite">Rodadas</p>
-                <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl border border-hairline bg-paper p-1">
-                  {([3, 5, 7] as const).map((val) => (
+                <p className="text-xs font-medium text-graphite">
+                  Rodadas <span className="font-normal">(26 = A–Z)</span>
+                </p>
+                <div className="mt-2 grid grid-cols-4 gap-1 rounded-xl border border-hairline bg-paper p-1">
+                  {ROUND_OPTIONS.map((val) => (
                     <button
                       key={val}
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateSettings({ totalRounds: val })}
+                      title={val === 26 ? 'Alfabeto inteiro (A–Z)' : `${val} rodadas`}
                       className={`min-h-[38px] rounded-lg font-mono text-sm font-bold tabular-nums transition-colors ${
                         room.settings.totalRounds === val
                           ? 'bg-white text-cobalt shadow-xs'

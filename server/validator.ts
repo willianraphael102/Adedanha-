@@ -21,6 +21,23 @@ export interface VerdictResult {
   sources: GroundingSource[];
 }
 
+interface WikiHit {
+  title: string;
+  snippet: string;
+  url: string;
+}
+
+interface CandidateWithWeb extends CandidateAnswer {
+  webHits: WikiHit[];
+}
+
+const MAX_CACHE_ENTRIES = 2000;
+const WIKI_TIMEOUT_MS = 3500;
+const AI_TIMEOUT_MS = 10000;
+const WIKI_CONCURRENCY = 8;
+const WIKI_USER_AGENT = 'AdedanhaMania/1.0 (https://adedanha-mania.onrender.com)';
+
+const verdictCache = new Map<string, VerdictResult>();
 let cachedClient: GoogleGenAI | null = null;
 
 function getAiClient(): GoogleGenAI {
@@ -42,92 +59,6 @@ function getAiClient(): GoogleGenAI {
 function getCategoryLabel(categoryId: string): string {
   return CLASSIC_CATEGORIES.find((c) => c.id === categoryId)?.label ?? categoryId;
 }
-
-function extractCitationSources(interaction: {
-  steps?: Array<{
-    type?: string;
-    content?: Array<{
-      type?: string;
-      text?: string;
-      annotations?: Array<{ type?: string; url?: string; title?: string }>;
-    }>;
-  }>;
-}): GroundingSource[] {
-  const byUrl = new Map<string, GroundingSource>();
-  for (const step of interaction.steps ?? []) {
-    if (step.type === 'model_output') {
-      for (const block of step.content ?? []) {
-        if (block.type === 'text') {
-          for (const ann of block.annotations ?? []) {
-            if (ann.type === 'url_citation' && ann.url && !byUrl.has(ann.url)) {
-              let title = ann.title?.trim() || '';
-              if (!title) {
-                try {
-                  title = new URL(ann.url).hostname.replace(/^www\./, '');
-                } catch {
-                  title = 'Fonte da web';
-                }
-              }
-              byUrl.set(ann.url, { title, url: ann.url });
-            }
-          }
-        }
-      }
-    }
-  }
-  return Array.from(byUrl.values());
-}
-
-function extractJsonArray(rawText: string): Array<{
-  key?: string;
-  valid?: boolean;
-  reason?: string;
-}> {
-  const trimmed = rawText.trim();
-  // Strip optional markdown code fences
-  const unfenced = trimmed
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-
-  let jsonCandidate = unfenced;
-  if (!jsonCandidate.startsWith('[')) {
-    const start = unfenced.indexOf('[');
-    const end = unfenced.lastIndexOf(']');
-    if (start !== -1 && end > start) {
-      jsonCandidate = unfenced.slice(start, end + 1);
-    }
-  }
-
-  const parsed = JSON.parse(jsonCandidate);
-  if (!Array.isArray(parsed)) {
-    throw new Error('Formato inesperado retornado pela checagem online.');
-  }
-  return parsed;
-}
-
-function matchSourcesForAnswer(
-  answer: CandidateAnswer,
-  allSources: GroundingSource[],
-): GroundingSource[] {
-  if (allSources.length === 0) return [];
-  const norm = answer.normalizedAnswer;
-  const tokens = norm.split(' ').filter((t) => t.length >= 3);
-
-  const matched = allSources.filter((src) => {
-    const haystack = normalizeWord(`${src.title} ${src.url}`);
-    return haystack.includes(norm) || tokens.some((t) => haystack.includes(t));
-  });
-
-  if (matched.length > 0) {
-    return matched.slice(0, 2);
-  }
-  return allSources.slice(0, 2);
-}
-
-const MAX_CACHE_ENTRIES = 2000;
-const REQUEST_TIMEOUT_MS = 18000;
-const verdictCache = new Map<string, VerdictResult>();
 
 function setCachedVerdict(cacheKey: string, value: VerdictResult): void {
   if (verdictCache.has(cacheKey)) {
@@ -154,46 +85,153 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
-async function verifyBatchWithSearch(
+function stripHtmlTags(text: string): string {
+  return text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+async function searchWikipediaPt(word: string): Promise<WikiHit[]> {
+  try {
+    const url =
+      'https://pt.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=2&srprop=snippet&srsearch=' +
+      encodeURIComponent(word);
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': WIKI_USER_AGENT },
+      signal: AbortSignal.timeout(WIKI_TIMEOUT_MS),
+    });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      query?: { search?: Array<{ title?: string; snippet?: string }> };
+    };
+    const rawHits = data.query?.search ?? [];
+    return rawHits
+      .filter((h): h is { title: string; snippet?: string } => Boolean(h.title))
+      .map((h) => ({
+        title: h.title,
+        snippet: stripHtmlTags(h.snippet ?? '').slice(0, 140),
+        url: `https://pt.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, '_'))}`,
+      }));
+  } catch {
+    // Gracefully skip if Wikipedia is temporarily slow or unreachable
+    return [];
+  }
+}
+
+async function fetchWebEvidence(batch: CandidateAnswer[]): Promise<CandidateWithWeb[]> {
+  const results: CandidateWithWeb[] = new Array(batch.length);
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    while (nextIndex < batch.length) {
+      const idx = nextIndex++;
+      const item = batch[idx];
+      const webHits = await searchWikipediaPt(item.rawAnswer);
+      results[idx] = { ...item, webHits };
+    }
+  }
+
+  const workerCount = Math.min(WIKI_CONCURRENCY, batch.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
+function extractJsonArray(rawText: string): Array<{
+  key?: string;
+  valid?: boolean;
+  reason?: string;
+  src?: number;
+}> {
+  const trimmed = rawText.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let jsonCandidate = unfenced;
+  if (!jsonCandidate.startsWith('[')) {
+    const start = unfenced.indexOf('[');
+    const end = unfenced.lastIndexOf(']');
+    if (start !== -1 && end > start) {
+      jsonCandidate = unfenced.slice(start, end + 1);
+    }
+  }
+
+  const parsed = JSON.parse(jsonCandidate);
+  if (!Array.isArray(parsed)) {
+    throw new Error('Formato inesperado retornado pela checagem online.');
+  }
+  return parsed;
+}
+
+async function verifyBatch(
   letter: string,
   batch: CandidateAnswer[],
 ): Promise<Map<string, VerdictResult>> {
+  const startedAt = Date.now();
   const ai = getAiClient();
-  const listPrompt = batch
-    .map(
-      (item, idx) =>
-        `${idx + 1}. key="${item.key}" | ${item.categoryLabel} | "${item.rawAnswer}"`,
-    )
+
+  // Stage 1: Fast parallel live lookup on Portuguese Wikipedia (~200-450ms)
+  const withWeb = await fetchWebEvidence(batch);
+  const wikiMs = Date.now() - startedAt;
+
+  const listPrompt = withWeb
+    .map((item, idx) => {
+      const webText =
+        item.webHits.length > 0
+          ? item.webHits.map((h, hIdx) => `[${hIdx}] ${h.title}: ${h.snippet}`).join(' | ')
+          : 'nenhum resultado exato na Wikipédia PT';
+      return `${idx + 1}. key="${item.key}" | ${item.categoryLabel} | "${item.rawAnswer}" | web: ${webText}`;
+    })
     .join('\n');
 
   const systemInstruction = `Juiz rigoroso de Adedanha brasileira (letra "${letter}").
-Use Google Search para checar se cada item REALMENTE EXISTE, está escrito corretamente na categoria pedida e começa com "${letter}" (tolere apenas falta de acento/maiúsculas). Rejeite (valid: false) qualquer palavra inexistente, inventada, errada/mal escrita ou fora da categoria.
-Retorne APENAS um array JSON válido (sem texto extra), mantendo exatamente cada "key":
-[{"key":"...","valid":true,"reason":"motivo curto (máx 8 palavras)"}]`;
+Use os trechos da busca na Wikipédia PT + seu conhecimento para julgar se cada resposta:
+1) REALMENTE EXISTE (não é inventada ou sem sentido),
+2) está escrita CORRETAMENTE (tolere apenas falta de acento, maiúsculas ou hífen; rejeite letras extras/faltando/trocadas),
+3) pertence exatamente à categoria pedida,
+4) começa com a letra "${letter}".
+Se falhar em QUALQUER critério, marque "valid": false.
+Para "src", informe o índice numérico [0] ou [1] SOMENTE se o título/trecho web realmente definir aquela palavra na categoria pedida (ignore filmes, séries, músicas ou livros com o mesmo nome); caso contrário retorne -1.
+Para "reason", escreva um motivo curto em português (máx 8 palavras).`;
 
-  const input = `Letra "${letter}". Itens:\n${listPrompt}`;
+  const input = `Letra "${letter}". Avalie os itens:\n${listPrompt}`;
 
   const maxAttempts = 2;
   let lastError: unknown = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const startedAt = Date.now();
+      const aiStart = Date.now();
       const interaction = await withTimeout(
         ai.interactions.create({
-          model: 'gemini-helium',
+          model: 'gemini-3.5-flash-lite',
           input,
           system_instruction: systemInstruction,
-          tools: [{ type: 'google_search' }],
           generation_config: { thinking_level: 'minimal' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  key: { type: 'string' },
+                  valid: { type: 'boolean' },
+                  reason: { type: 'string' },
+                  src: { type: 'integer' },
+                },
+                required: ['key', 'valid', 'reason', 'src'],
+              },
+            },
+          },
           store: false,
         }),
-        REQUEST_TIMEOUT_MS,
-        'A busca na internet demorou demais. Tente checar novamente.',
+        AI_TIMEOUT_MS,
+        'A validação demorou demais. Tente checar novamente.',
       );
 
       console.log(
-        `[validator] Checagem concluída em ${Date.now() - startedAt}ms (${batch.length} itens, letra ${letter})`,
+        `[validator] OK em ${Date.now() - startedAt}ms (wiki=${wikiMs}ms, ai=${Date.now() - aiStart}ms, ${batch.length} itens, letra ${letter})`,
       );
 
       const text = interaction.output_text ?? '';
@@ -202,18 +240,28 @@ Retorne APENAS um array JSON válido (sem texto extra), mantendo exatamente cada
       }
 
       const items = extractJsonArray(text);
-      const sources = extractCitationSources(interaction);
       const results = new Map<string, VerdictResult>();
 
-      for (const candidate of batch) {
+      for (const candidate of withWeb) {
         const found = items.find((i) => i.key === candidate.key);
+        const sources: GroundingSource[] = [];
+        if (
+          found &&
+          typeof found.src === 'number' &&
+          found.src >= 0 &&
+          found.src < candidate.webHits.length
+        ) {
+          const hit = candidate.webHits[found.src];
+          sources.push({ title: `Wikipédia: ${hit.title}`, url: hit.url });
+        }
+
         const verdict: VerdictResult =
           !found || typeof found.valid !== 'boolean'
             ? {
                 key: candidate.key,
                 valid: false,
                 reason: 'Não foi possível confirmar na busca.',
-                sources: sources.slice(0, 2),
+                sources: [],
               }
             : {
                 key: candidate.key,
@@ -222,10 +270,11 @@ Retorne APENAS um array JSON válido (sem texto extra), mantendo exatamente cada
                   typeof found.reason === 'string' && found.reason.trim()
                     ? found.reason.trim()
                     : found.valid
-                      ? 'Confirmado na busca online.'
-                      : 'Não encontrado na categoria.',
-                sources: matchSourcesForAnswer(candidate, sources),
+                      ? 'Confirmado na categoria.'
+                      : 'Resposta inválida ou inexistente.',
+                sources,
               };
+
         results.set(candidate.key, verdict);
         // Cache only definitive model verdicts
         if (found && typeof found.valid === 'boolean') {
@@ -238,7 +287,6 @@ Retorne APENAS um array JSON válido (sem texto extra), mantendo exatamente cada
       lastError = err;
       const errMsg = err instanceof Error ? err.message : String(err);
       console.error(`[validator] Tentativa ${attempt} falhou:`, errMsg);
-      // Do not waste time retrying permanent auth/key errors
       if (
         errMsg.includes('403') ||
         errMsg.includes('PERMISSION_DENIED') ||
@@ -248,7 +296,7 @@ Retorne APENAS um array JSON válido (sem texto extra), mantendo exatamente cada
         break;
       }
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 350));
       }
     }
   }
@@ -261,15 +309,16 @@ Retorne APENAS um array JSON válido (sem texto extra), mantendo exatamente cada
   }
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
     throw new Error(
-      'Limite momentâneo de buscas atingido. Aguarde alguns segundos e toque em tentar novamente.',
+      'Limite momentâneo de checagens atingido. Aguarde alguns segundos e tente novamente.',
     );
   }
   throw new Error(`Não foi possível validar na internet agora (${msg}).`);
 }
 
 /**
- * Validates deduplicated answers for a round using live Google Search grounding.
- * Pre-rejects empty answers and answers not starting with the round letter immediately,
+ * Validates deduplicated answers for a round using fast parallel Portuguese Wikipedia
+ * lookup combined with gemini-3.5-flash-lite structured judging (~1.5-2.5s total).
+ * Pre-rejects empty/short answers and wrong starting letters immediately,
  * and serves previously verified words from an in-memory cache in 0ms.
  */
 export async function validateRoundAnswersWithWeb(
@@ -337,15 +386,14 @@ export async function validateRoundAnswersWithWeb(
     return results;
   }
 
-  // Up to 10 answers per single grounded search call minimizes latency & avoids rate limits.
-  const chunkSize = 10;
+  const chunkSize = 12;
   const chunks: CandidateAnswer[][] = [];
   for (let i = 0; i < toSearch.length; i += chunkSize) {
     chunks.push(toSearch.slice(i, i + chunkSize));
   }
 
   const chunkResults = await Promise.all(
-    chunks.map((chunk) => verifyBatchWithSearch(upperLetter, chunk)),
+    chunks.map((chunk) => verifyBatch(upperLetter, chunk)),
   );
   for (const map of chunkResults) {
     for (const [k, v] of map.entries()) {

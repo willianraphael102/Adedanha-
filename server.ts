@@ -141,7 +141,10 @@ function sanitizeSettings(
 ): RoomSettings {
   if (!patch) return current;
   const totalRounds =
-    patch.totalRounds === 3 || patch.totalRounds === 5 || patch.totalRounds === 7
+    typeof patch.totalRounds === 'number' &&
+    Number.isInteger(patch.totalRounds) &&
+    patch.totalRounds >= 1 &&
+    patch.totalRounds <= VALID_LETTERS.length
       ? patch.totalRounds
       : current.totalRounds;
   const roundDurationSec =
