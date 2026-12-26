@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#2563EB"/>
+  <rect x="76" y="76" width="360" height="360" rx="52" fill="#FFFFFF"/>
+  <!-- Subtle notebook lines -->
+  <line x1="96" y1="158" x2="416" y2="158" stroke="#E4E9F2" stroke-width="6"/>
+  <line x1="96" y1="224" x2="416" y2="224" stroke="#E4E9F2" stroke-width="6"/>
+  <line x1="96" y1="290" x2="416" y2="290" stroke="#E4E9F2" stroke-width="6"/>
+  <line x1="96" y1="356" x2="416" y2="356" stroke="#E4E9F2" stroke-width="6"/>
+  <!-- Coral notebook margin -->
+  <line x1="138" y1="92" x2="138" y2="420" stroke="#F2BCC2" stroke-width="6"/>
+  <!-- Highlighter accent strip -->
+  <rect x="172" y="340" width="212" height="34" rx="17" fill="#F59E0B" opacity="0.95"/>
+  <!-- Bold stylized A stamp -->
+  <path d="M278 134 L374 352 L322 352 L302 302 L242 302 L222 352 L170 352 L266 134 Z M272 204 L256 260 L288 260 Z" fill="#182032"/>
+  <!-- Coral STOP dot -->
+  <circle cx="386" cy="134" r="24" fill="#E11D48"/>
+</svg>

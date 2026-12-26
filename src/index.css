@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-paper: #f7f9fc;
+  --color-sheet: #ffffff;
+  --color-rule: #e4e9f2;
+  --color-margin: #f2bcc2;
+  --color-ink: #182032;
+  --color-graphite: #566074;
+  --color-hairline: #dce3ee;
+
+  --color-cobalt: #2563eb;
+  --color-cobalt-dark: #1d4ed8;
+  --color-marker-amber: #f59e0b;
+  --color-coral: #e11d48;
+  --color-coral-dark: #be123c;
+  --color-stamp-green: #059669;
+  --color-marker-violet: #7c3aed;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Ruled notebook paper backdrop with crisp subtle lines */
+.notebook-canvas {
+  background-color: var(--color-paper);
+  background-image: linear-gradient(
+    to bottom,
+    transparent 31px,
+    rgba(203, 213, 225, 0.36) 32px
+  );
+  background-size: 100% 32px;
+}
+
+/* Sheet ruled lines inside the active round card */
+.sheet-ruled {
+  background-color: var(--color-sheet);
+  background-image:
+    linear-gradient(
+      to right,
+      transparent 44px,
+      rgba(225, 29, 72, 0.16) 44px,
+      rgba(225, 29, 72, 0.16) 45px,
+      transparent 45px
+    );
+}
+
+/* Crisp spiral ring accent bar */
+.spiral-edge {
+  background-image: radial-gradient(
+    circle at 50% 50%,
+    #cbd5e1 4px,
+    #94a3b8 5px,
+    transparent 6px
+  );
+  background-size: 28px 28px;
+  background-repeat: repeat-y;
+}
+
+/* Tactile stamp animation for letter lock and verdicts */
+@keyframes stamp-in {
+  0% {
+    opacity: 0;
+    transform: scale(1.28) rotate(-4deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(0.96) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes float-up {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.8);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1.05);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-64px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-92px) scale(0.92);
+  }
+}
+
+@keyframes sheet-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-stamp {
+  animation: stamp-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-float-up {
+  animation: float-up 2100ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sheet-enter {
+  animation: sheet-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-stamp,
+  .animate-float-up,
+  .animate-sheet-enter {
+    animation: none;
+  }
+}
+
+/* Subtle horizontal scrollbar hiding for compact mobile tables */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

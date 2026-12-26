@@ -1,0 +1,6 @@
+{
+  "name": "Adedanha Mania",
+  "description": "Jogo multiplayer de Adedanha em tempo real com visual de caderno colorido e checagem real das respostas na internet ao final de cada rodada.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
