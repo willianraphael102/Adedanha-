@@ -72,9 +72,16 @@ export function RoundSheetView({
     return () => window.clearInterval(interval);
   }, [room.phaseEndsAt, getServerNow, isStopCountdown, soundEnabled]);
 
+  const focusedRoundRef = useRef<string | null>(null);
+
   useEffect(() => {
-    inputRefs.current[0]?.focus();
-  }, [room.currentRound]);
+    const key = `${room.code}::${room.currentRound}`;
+    if (focusedRoundRef.current === key) return;
+    focusedRoundRef.current = key;
+    if (!document.activeElement || document.activeElement === document.body) {
+      inputRefs.current[0]?.focus();
+    }
+  }, [room.code, room.currentRound]);
 
   const remainingSec = Math.ceil(remainingMs / 1000);
   const mins = Math.floor(remainingSec / 60);
@@ -235,8 +242,9 @@ export function RoundSheetView({
           {/* Action Footer with Giant STOP Button */}
           <div className="flex flex-col items-stretch justify-between gap-3 border-t border-hairline bg-paper/70 p-5 sm:flex-row sm:items-center sm:px-7">
             <p className="text-xs text-graphite">
-              Dica: pressione <span className="font-mono font-bold text-ink">Enter</span> para
-              pular de linha rápido.
+              Acentos são opcionais (mantenha o <span className="font-bold text-ink">ç</span>) ·
+              Pressione <span className="font-mono font-bold text-ink">Enter</span> para pular de
+              linha.
             </p>
             <button
               type="button"

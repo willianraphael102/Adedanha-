@@ -68,12 +68,76 @@ export function saveProfile(profile: SavedProfile): void {
   }
 }
 
+const DRAFT_STORAGE_KEY = 'adedanha_mania_draft_v1';
+
+interface StoredDraft {
+  roundKey: string;
+  answers: Record<string, string>;
+}
+
+function loadStoredDraft(roundKey: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<StoredDraft>;
+    if (parsed.roundKey === roundKey && parsed.answers && typeof parsed.answers === 'object') {
+      const clean: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed.answers)) {
+        if (typeof v === 'string') clean[k] = v;
+      }
+      return clean;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
+}
+
+function saveStoredDraft(roundKey: string, answers: Record<string, string>): void {
+  try {
+    const payload: StoredDraft = { roundKey, answers };
+    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearStoredDraft(): void {
+  try {
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function mergeDrafts(
+  serverDraft: Record<string, string>,
+  localDraft: Record<string, string>,
+  preferLocal: boolean,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...serverDraft };
+  for (const [k, localVal] of Object.entries(localDraft)) {
+    const serverVal = merged[k] ?? '';
+    if (preferLocal) {
+      merged[k] = localVal;
+    } else if (localVal.length > 0 && serverVal.length === 0) {
+      merged[k] = localVal;
+    } else if (!(k in merged)) {
+      merged[k] = localVal;
+    }
+  }
+  return merged;
+}
+
 export function useAdedanhaSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionTokenRef = useRef<string>(getOrCreateSessionToken());
   const clockOffsetRef = useRef<number>(0);
   const currentRoomCodeRef = useRef<string | null>(null);
+  const currentRoundKeyRef = useRef<string | null>(null);
+  const lastRouletteKeyRef = useRef<string | null>(null);
+  const draftRef = useRef<Record<string, string>>({});
   const profileRef = useRef<SavedProfile>(loadSavedProfile());
 
   const [connected, setConnected] = useState(false);
@@ -161,6 +225,12 @@ export function useAdedanhaSocket() {
           case 'room_joined': {
             clockOffsetRef.current = msg.room.serverTime - Date.now();
             currentRoomCodeRef.current = msg.room.code;
+            const roundKey = `${msg.room.code}::${msg.room.currentRound}`;
+            const isSameRound = currentRoundKeyRef.current === roundKey;
+            currentRoundKeyRef.current = roundKey;
+            if (msg.room.phase === 'ROULETTE') {
+              lastRouletteKeyRef.current = roundKey;
+            }
             try {
               sessionStorage.setItem(LAST_ROOM_KEY, msg.room.code);
               const nextUrl = new URL(window.location.href);
@@ -169,28 +239,67 @@ export function useAdedanhaSocket() {
             } catch {
               // Ignore history errors
             }
+
+            // Preserve any words already typed on this device (even across drops or refreshes)
+            const stored = loadStoredDraft(roundKey);
+            const localBase = isSameRound ? { ...stored, ...draftRef.current } : stored;
+            const serverDraft = msg.selfDraft || {};
+            const isActiveRound =
+              msg.room.phase === 'PLAYING' || msg.room.phase === 'STOP_COUNTDOWN';
+            const nextDraft = isActiveRound
+              ? mergeDrafts(serverDraft, localBase, isSameRound)
+              : { ...serverDraft };
+
+            draftRef.current = nextDraft;
+            if (isActiveRound) {
+              saveStoredDraft(roundKey, nextDraft);
+              // Push any locally recovered answers back to the server immediately
+              const hasLocalAhead = Object.entries(nextDraft).some(
+                ([k, v]) => v !== (serverDraft[k] ?? ''),
+              );
+              if (hasLocalAhead && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'update_draft', answers: nextDraft }));
+              }
+            } else if (msg.room.phase === 'LOBBY' || msg.room.phase === 'FINISHED') {
+              clearStoredDraft();
+            }
+
             setJoiningError(null);
             setSelfPlayerId(msg.selfPlayerId);
-            setDraft(msg.selfDraft || {});
+            setDraft(nextDraft);
             setRoom(msg.room);
             break;
           }
           case 'room_state': {
             clockOffsetRef.current = msg.room.serverTime - Date.now();
-            setRoom((prev) => {
-              // Reset local draft cleanly when a new round roulette begins
-              if (
-                msg.room.phase === 'ROULETTE' &&
-                prev?.currentRound !== msg.room.currentRound
-              ) {
-                setDraft({});
+            const nextRoundKey = `${msg.room.code}::${msg.room.currentRound}`;
+
+            // Clear draft strictly when entering a brand-new round roulette (never during typing)
+            if (
+              msg.room.phase === 'ROULETTE' &&
+              lastRouletteKeyRef.current !== nextRoundKey
+            ) {
+              lastRouletteKeyRef.current = nextRoundKey;
+              currentRoundKeyRef.current = nextRoundKey;
+              draftRef.current = {};
+              clearStoredDraft();
+              setDraft({});
+            } else {
+              currentRoundKeyRef.current = nextRoundKey;
+              if (msg.room.phase === 'FINISHED' || msg.room.phase === 'LOBBY') {
+                clearStoredDraft();
               }
-              return msg.room;
-            });
+            }
+
+            setRoom(msg.room);
             break;
           }
           case 'room_left': {
             currentRoomCodeRef.current = null;
+            currentRoundKeyRef.current = null;
+            lastRouletteKeyRef.current = null;
+            draftRef.current = {};
+            clearStoredDraft();
             try {
               sessionStorage.removeItem(LAST_ROOM_KEY);
               const nextUrl = new URL(window.location.href);
@@ -309,18 +418,20 @@ export function useAdedanhaSocket() {
 
   const updateDraftField = useCallback(
     (categoryId: string, value: string) => {
-      setDraft((prev) => {
-        const next = { ...prev, [categoryId]: value };
-        send({ type: 'update_draft', answers: next });
-        return next;
-      });
+      const next = { ...draftRef.current, [categoryId]: value };
+      draftRef.current = next;
+      if (currentRoundKeyRef.current) {
+        saveStoredDraft(currentRoundKeyRef.current, next);
+      }
+      setDraft(next);
+      send({ type: 'update_draft', answers: next });
     },
     [send],
   );
 
   const callStop = useCallback(() => {
-    send({ type: 'call_stop', answers: draft });
-  }, [send, draft]);
+    send({ type: 'call_stop', answers: draftRef.current });
+  }, [send]);
 
   const retryVerification = useCallback(() => {
     send({ type: 'retry_verification' });

@@ -223,8 +223,10 @@ export function normalizeWord(input: string): string {
   return input
     .trim()
     .toLowerCase()
+    .replace(/ç/g, '__cedilla__')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/__cedilla__/g, 'ç')
     .replace(/[.,!?;:'"()[\]{}]/g, '')
     .replace(/\s+/g, ' ')
     .trim();

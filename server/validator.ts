@@ -186,7 +186,10 @@ async function verifyBatch(
   const systemInstruction = `Juiz rigoroso de Adedanha brasileira (letra "${letter}").
 Use os trechos da busca na Wikipédia PT + seu conhecimento para julgar se cada resposta:
 1) REALMENTE EXISTE (não é inventada ou sem sentido),
-2) está escrita CORRETAMENTE (tolere apenas falta de acento, maiúsculas ou hífen; rejeite letras extras/faltando/trocadas),
+2) está escrita corretamente — **ACENTOS (´ ^ ~ \`) SÃO OPCIONAIS, MAS A CEDILHA (ç) É OBRIGATÓRIA**:
+   - ACEITE (valid: true) se a palavra estiver correta e faltar apenas acento agudo/circunflexo/til/crase, maiúsculas ou hífen (ex.: "agua", "medico", "pao", "aviao", "sao paulo", "onibus", "ziper", "cafe", "limao", "feijao", "jacare", "leao" são VÁLIDAS).
+   - ACEITE (valid: true) se a palavra CONTÉM o caractere "ç" no lugar certo mesmo sem acento (ex.: "açucar", "maça", "coraçao", "onça" JÁ TÊM "ç" e são VÁLIDAS).
+   - REJEITE (valid: false) SOMENTE se faltar o caractere "ç" onde a palavra exige cedilha (ex.: "acucar", "maca", "coracao", "onca" NÃO têm "ç" e são INVÁLIDAS) ou se houver erro real de ortografia (letras extras/faltando/trocadas).
 3) pertence exatamente à categoria pedida,
 4) começa com a letra "${letter}".
 Se falhar em QUALQUER critério, marque "valid": false.
