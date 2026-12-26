@@ -98,7 +98,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col">
       {/* Clean single-row Top Bar Contract */}
       <header className="sticky top-0 z-30 border-b border-hairline bg-sheet/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-3.5 sm:gap-8 sm:px-6">
           <a
             href="/"
             onClick={(e) => {
@@ -107,7 +107,7 @@ export default function App() {
                 socket.leaveRoom();
               }
             }}
-            className="font-display text-xl font-bold tracking-tight text-ink whitespace-nowrap shrink-0"
+            className="font-display text-lg font-bold tracking-tight text-ink whitespace-nowrap shrink-0 sm:text-xl"
           >
             Adedanha Mania
           </a>
@@ -125,7 +125,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
             <PWAInstallButton />
             <button
               type="button"
@@ -140,10 +140,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={socket.leaveRoom}
-                className="flex h-10 items-center gap-1.5 rounded-xl border border-hairline bg-paper px-3.5 text-sm font-semibold text-ink transition-colors hover:bg-rose-50 hover:text-coral whitespace-nowrap shrink-0"
+                aria-label="Sair da sala"
+                title="Sair da sala"
+                className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-hairline bg-paper px-3 text-sm font-semibold text-ink transition-colors hover:bg-rose-50 hover:text-coral whitespace-nowrap shrink-0 sm:px-3.5"
               >
-                <LogOut className="h-4 w-4" />
-                Sair
+                <LogOut className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">Sair</span>
               </button>
             )}
           </div>

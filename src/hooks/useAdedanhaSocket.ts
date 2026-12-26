@@ -242,7 +242,13 @@ export function useAdedanhaSocket() {
 
   useEffect(() => {
     connect();
+    const keepAlive = window.setInterval(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'ping' }));
+      }
+    }, 25000);
     return () => {
+      window.clearInterval(keepAlive);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (wsRef.current) {
         wsRef.current.onclose = null;

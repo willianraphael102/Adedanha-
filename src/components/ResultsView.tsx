@@ -56,7 +56,7 @@ export function ResultsView({
         </p>
         <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-graphite">
           <Globe className="h-4 w-4 text-cobalt" />
-          Respostas iguais são agrupadas para validar mais rápido.
+          Única válida: 10 pts · Repetida válida: 5 pts · Inválida: 0 pts
         </p>
       </main>
     );
@@ -200,14 +200,20 @@ export function ResultsView({
                               {ev.rawAnswer ? ev.rawAnswer : '— em branco —'}
                             </span>
                             {ev.valid ? (
-                              <span className="inline-flex items-center gap-1 text-xs font-bold text-stamp-green">
+                              <span
+                                className={`inline-flex items-center gap-1 text-xs font-bold ${
+                                  ev.isDuplicate ? 'text-marker-amber' : 'text-stamp-green'
+                                }`}
+                              >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
-                                Válida{ev.isDuplicate ? ' · Repetida' : ''}
+                                {ev.isDuplicate
+                                  ? 'Válida · Repetida (5 pts)'
+                                  : 'Válida · Única (10 pts)'}
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-xs font-bold text-coral">
                                 <XCircle className="h-3.5 w-3.5" />
-                                Inválida
+                                Inválida (0 pts)
                               </span>
                             )}
                           </div>

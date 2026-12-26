@@ -219,7 +219,9 @@ export function normalizeWord(input: string): string {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s+/g, ' ');
+    .replace(/[.,!?;:'"()[\]{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function startsWithRoundLetter(word: string, letter: string): boolean {

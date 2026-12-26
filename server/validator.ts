@@ -27,7 +27,7 @@ function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error(
-      'Chave de busca online não configurada no servidor. Verifique a configuração em Settings > Secrets.',
+      'Chave GEMINI_API_KEY não configurada no servidor. Confira as variáveis de ambiente do servidor (Environment).',
     );
   }
   if (!cachedClient) {
@@ -125,6 +125,35 @@ function matchSourcesForAnswer(
   return allSources.slice(0, 2);
 }
 
+const MAX_CACHE_ENTRIES = 2000;
+const REQUEST_TIMEOUT_MS = 18000;
+const verdictCache = new Map<string, VerdictResult>();
+
+function setCachedVerdict(cacheKey: string, value: VerdictResult): void {
+  if (verdictCache.has(cacheKey)) {
+    verdictCache.delete(cacheKey);
+  } else if (verdictCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = verdictCache.keys().next().value;
+    if (oldestKey !== undefined) verdictCache.delete(oldestKey);
+  }
+  verdictCache.set(cacheKey, value);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 async function verifyBatchWithSearch(
   letter: string,
   batch: CandidateAnswer[],
@@ -133,45 +162,39 @@ async function verifyBatchWithSearch(
   const listPrompt = batch
     .map(
       (item, idx) =>
-        `${idx + 1}. key="${item.key}" | Categoria: "${item.categoryLabel}" | Resposta: "${item.rawAnswer}"`,
+        `${idx + 1}. key="${item.key}" | ${item.categoryLabel} | "${item.rawAnswer}"`,
     )
     .join('\n');
 
-  const systemInstruction = `Você é o juiz oficial do jogo brasileiro Adedanha (Stop!).
-Sua missão é PESQUISAR NA INTERNET (usando Google Search) para confirmar se cada resposta enviada REALMENTE EXISTE no mundo real e pertence corretamente à categoria clássica pedida, começando com a letra sorteada "${letter}".
+  const systemInstruction = `Juiz rigoroso de Adedanha brasileira (letra "${letter}").
+Use Google Search para checar se cada item REALMENTE EXISTE, está escrito corretamente na categoria pedida e começa com "${letter}" (tolere apenas falta de acento/maiúsculas). Rejeite (valid: false) qualquer palavra inexistente, inventada, errada/mal escrita ou fora da categoria.
+Retorne APENAS um array JSON válido (sem texto extra), mantendo exatamente cada "key":
+[{"key":"...","valid":true,"reason":"motivo curto (máx 8 palavras)"}]`;
 
-Regras de julgamento justas e fiéis à Adedanha brasileira:
-- Ignore diferença de maiúsculas/minúsculas e pequenos desvios de acento ou erro leve de digitação desde que seja claramente uma palavra real que começa com "${letter}".
-- Rejeite palavras inventadas, aleatórias, xingamentos sem relação, respostas em branco, adjetivos vagos ou coisas que não pertencem à categoria (ex.: "Banana" em Animal = inválida; "Azulzinho inventado" = inválida; "Xablau" em Nome = inválida salvo se comprovado nome registrado/real; em "Nome", aceite prenomes reais de pessoas usados no Brasil ou no mundo).
-- Em "Cidade / Estado / País", confirme na web se o lugar existe geograficamente.
-- Em "Animal", confirme se a espécie ou nome popular existe na biologia.
-- Em "Comida / Fruta", confirme se é alimento, prato, ingrediente ou fruta real.
-- Em "Cor", confirme se é cor reconhecida (nome de cor real).
-- Em "Profissão", confirme se é ocupação/profissão real.
-- Em "Objeto", confirme se é objeto físico real.
-- Em "Carro / Marca", confirme se é marca comercial real ou modelo de carro real.
-- Justifique cada resposta em português de forma curta e amigável (máximo 12 palavras).
-
-Responda EXCLUSIVAMENTE com um array JSON válido, sem texto antes ou depois, neste formato exato:
-[
-  { "key": "...", "valid": true, "reason": "Explicação curta em português." }
-]
-Inclua TODOS os itens enviados usando exatamente a mesma "key".`;
-
-  const input = `Letra da rodada: "${letter}"\n\nRespostas para verificar na internet:\n${listPrompt}`;
+  const input = `Letra "${letter}". Itens:\n${listPrompt}`;
 
   const maxAttempts = 2;
   let lastError: unknown = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input,
-        system_instruction: systemInstruction,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      });
+      const startedAt = Date.now();
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input,
+          system_instruction: systemInstruction,
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        }),
+        REQUEST_TIMEOUT_MS,
+        'A busca na internet demorou demais. Tente checar novamente.',
+      );
+
+      console.log(
+        `[validator] Checagem concluída em ${Date.now() - startedAt}ms (${batch.length} itens, letra ${letter})`,
+      );
 
       const text = interaction.output_text ?? '';
       if (!text.trim()) {
@@ -184,33 +207,48 @@ Inclua TODOS os itens enviados usando exatamente a mesma "key".`;
 
       for (const candidate of batch) {
         const found = items.find((i) => i.key === candidate.key);
-        if (!found || typeof found.valid !== 'boolean') {
-          results.set(candidate.key, {
-            key: candidate.key,
-            valid: false,
-            reason: 'Não foi possível confirmar essa resposta na busca.',
-            sources: sources.slice(0, 2),
-          });
-        } else {
-          results.set(candidate.key, {
-            key: candidate.key,
-            valid: found.valid,
-            reason:
-              typeof found.reason === 'string' && found.reason.trim()
-                ? found.reason.trim()
-                : found.valid
-                  ? 'Confirmado na busca online.'
-                  : 'Não encontrado na categoria.',
-            sources: matchSourcesForAnswer(candidate, sources),
-          });
+        const verdict: VerdictResult =
+          !found || typeof found.valid !== 'boolean'
+            ? {
+                key: candidate.key,
+                valid: false,
+                reason: 'Não foi possível confirmar na busca.',
+                sources: sources.slice(0, 2),
+              }
+            : {
+                key: candidate.key,
+                valid: found.valid,
+                reason:
+                  typeof found.reason === 'string' && found.reason.trim()
+                    ? found.reason.trim()
+                    : found.valid
+                      ? 'Confirmado na busca online.'
+                      : 'Não encontrado na categoria.',
+                sources: matchSourcesForAnswer(candidate, sources),
+              };
+        results.set(candidate.key, verdict);
+        // Cache only definitive model verdicts
+        if (found && typeof found.valid === 'boolean') {
+          setCachedVerdict(`${letter.toUpperCase()}::${candidate.key}`, verdict);
         }
       }
 
       return results;
     } catch (err) {
       lastError = err;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error(`[validator] Tentativa ${attempt} falhou:`, errMsg);
+      // Do not waste time retrying permanent auth/key errors
+      if (
+        errMsg.includes('403') ||
+        errMsg.includes('PERMISSION_DENIED') ||
+        errMsg.includes('API_KEY_INVALID') ||
+        errMsg.includes('não configurada')
+      ) {
+        break;
+      }
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 750 * attempt));
+        await new Promise((r) => setTimeout(r, 400));
       }
     }
   }
@@ -218,20 +256,21 @@ Inclua TODOS os itens enviados usando exatamente a mesma "key".`;
   const msg = lastError instanceof Error ? lastError.message : String(lastError);
   if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
     throw new Error(
-      'A chave de busca online é inválida ou sem permissão. Verifique em Settings > Secrets.',
+      'A chave GEMINI_API_KEY é inválida ou sem permissão. Confira a variável nas configurações do servidor.',
     );
   }
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
     throw new Error(
-      'Limite momentâneo de consultas atingido. Aguarde alguns segundos e tente checar novamente.',
+      'Limite momentâneo de buscas atingido. Aguarde alguns segundos e toque em tentar novamente.',
     );
   }
-  throw new Error(`Não foi possível validar as respostas na internet agora (${msg}).`);
+  throw new Error(`Não foi possível validar na internet agora (${msg}).`);
 }
 
 /**
  * Validates deduplicated answers for a round using live Google Search grounding.
- * Pre-rejects empty answers and answers not starting with the round letter immediately.
+ * Pre-rejects empty answers and answers not starting with the round letter immediately,
+ * and serves previously verified words from an in-memory cache in 0ms.
  */
 export async function validateRoundAnswersWithWeb(
   letter: string,
@@ -239,6 +278,7 @@ export async function validateRoundAnswersWithWeb(
 ): Promise<Map<string, VerdictResult>> {
   const results = new Map<string, VerdictResult>();
   const toSearchMap = new Map<string, CandidateAnswer>();
+  const upperLetter = letter.toUpperCase();
 
   for (const item of candidates) {
     const raw = item.rawAnswer.trim();
@@ -267,13 +307,19 @@ export async function validateRoundAnswersWithWeb(
       continue;
     }
 
-    if (!startsWithRoundLetter(raw, letter)) {
+    if (!startsWithRoundLetter(raw, upperLetter)) {
       results.set(key, {
         key,
         valid: false,
-        reason: `Não começa com a letra ${letter.toUpperCase()}.`,
+        reason: `Não começa com a letra ${upperLetter}.`,
         sources: [],
       });
+      continue;
+    }
+
+    const cached = verdictCache.get(`${upperLetter}::${key}`);
+    if (cached) {
+      results.set(key, cached);
       continue;
     }
 
@@ -291,14 +337,16 @@ export async function validateRoundAnswersWithWeb(
     return results;
   }
 
-  // Batch into chunks of up to 8 answers so search grounding stays sharp and fast.
-  const chunkSize = 8;
+  // Up to 10 answers per single grounded search call minimizes latency & avoids rate limits.
+  const chunkSize = 10;
   const chunks: CandidateAnswer[][] = [];
   for (let i = 0; i < toSearch.length; i += chunkSize) {
     chunks.push(toSearch.slice(i, i + chunkSize));
   }
 
-  const chunkResults = await Promise.all(chunks.map((chunk) => verifyBatchWithSearch(letter, chunk)));
+  const chunkResults = await Promise.all(
+    chunks.map((chunk) => verifyBatchWithSearch(upperLetter, chunk)),
+  );
   for (const map of chunkResults) {
     for (const [k, v] of map.entries()) {
       results.set(k, v);
